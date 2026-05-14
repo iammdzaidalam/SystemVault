@@ -4,46 +4,76 @@ import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.safebackup.app.core.logging.AppLogger
 import com.safebackup.app.core.storage.AppPreferences
+import com.safebackup.app.data.remote.RemoteSyncService
 import com.safebackup.app.feature.backup.domain.BackupConfig
 import com.safebackup.app.feature.backup.domain.BackupOrchestrator
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.flow.first
+import java.io.File
 
 @HiltWorker
 class BackupWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val backupOrchestrator: BackupOrchestrator,
-    private val appPreferences: AppPreferences
+    private val appPreferences: AppPreferences,
+    private val remoteSyncService: RemoteSyncService,
+    private val appLogger: AppLogger
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        val isEncryptionConfigured = appPreferences.isEncryptionConfigured.first()
-        if (!isEncryptionConfigured) return Result.failure()
+        val passphrase = appPreferences.getStoredPassphrase()
+            ?: run {
+                appLogger.error("AUTO_BACKUP", detail = "No stored passphrase. Skipping scheduled backup.")
+                return Result.failure()
+            }
 
-        // In a real app, we'd store the actual passphrase hash or a derivation secret
-        // For this phased implementation, we'll look for a "saved" test passphrase or fail
-        // Note: Automating background backup requires secure storage of the derived key.
+        val isEncrypted = appPreferences.isEncryptionConfigured.first()
+        if (!isEncrypted) {
+            appLogger.error("AUTO_BACKUP", detail = "Encryption not configured. Skipping scheduled backup.")
+            return Result.failure()
+        }
+
         return try {
-            // Background backups use a default full config
+            appLogger.info("AUTO_BACKUP", detail = "Starting scheduled backup")
+
+            val uploadEnabled = appPreferences.isRemoteSyncEnabled.first()
             val config = BackupConfig(
                 includeContacts = true,
                 includeSms = true,
                 includeCallLogs = true,
                 includeCalendar = true,
                 includeAppsList = true,
-                uploadToRemote = appPreferences.isRemoteSyncEnabled.first()
+                uploadToRemote = uploadEnabled
             )
-            
-            // For now, if no passphrase can be retrieved automatically, we skip.
-            // Ideally we'd use BiometricPrompt to decrypt a stored key, but that's for interactive use.
-            // Here we assume the key is available in the crypto cache if we implemented one.
-            // We'll skip actual background execution if interactive input is missing in this phase.
-            
-            Result.success()
+
+            val result = backupOrchestrator.executeBackup(config, passphrase)
+
+            if (result.success) {
+                appLogger.success("AUTO_BACKUP", detail = "Scheduled backup completed. Size: ${result.archiveSizeBytes} bytes")
+
+                if (uploadEnabled && result.archivePath != null) {
+                    val serverUrl = appPreferences.remoteServerUrl.first()
+                    val apiKey = appPreferences.getRemoteApiKey()
+                    if (serverUrl.isNotBlank()) {
+                        val uploadResult = remoteSyncService.uploadBackup(serverUrl, apiKey, File(result.archivePath))
+                        uploadResult.onSuccess {
+                            appLogger.success("AUTO_BACKUP", detail = "Remote upload completed")
+                        }.onFailure { e ->
+                            appLogger.error("AUTO_BACKUP", detail = "Remote upload failed: ${e.message}", throwable = e)
+                        }
+                    }
+                }
+                Result.success()
+            } else {
+                appLogger.error("AUTO_BACKUP", detail = "Scheduled backup failed: ${result.errors.joinToString()}")
+                Result.retry()
+            }
         } catch (e: Exception) {
+            appLogger.error("AUTO_BACKUP", detail = "Scheduled backup crashed", throwable = e)
             Result.retry()
         }
     }

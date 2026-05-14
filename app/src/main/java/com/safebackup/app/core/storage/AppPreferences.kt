@@ -95,6 +95,15 @@ class AppPreferences @Inject constructor(
         encryptedPrefs.edit().putString("encryption_passphrase_hash", hash).apply()
     }
 
+    fun setStoredPassphrase(passphrase: String) {
+        encryptedPrefs.edit().putString("backup_passphrase", passphrase).apply()
+    }
+
+    fun getStoredPassphrase(): String? {
+        val value = encryptedPrefs.getString("backup_passphrase", null)
+        return if (value.isNullOrBlank()) null else value
+    }
+
     private fun handleIOError(throwable: Throwable): Preferences {
         if (throwable is IOException) {
             Log.e("AppPreferences", "Error reading preferences", throwable)

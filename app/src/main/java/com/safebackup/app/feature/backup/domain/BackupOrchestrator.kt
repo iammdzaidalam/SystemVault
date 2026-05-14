@@ -4,7 +4,9 @@ import android.content.Context
 import com.safebackup.app.core.crypto.CryptoManager
 import com.safebackup.app.core.device.DeviceInfoProvider
 import com.safebackup.app.core.device.RootDetector
+import com.safebackup.app.core.device.SafetyGuard
 import com.safebackup.app.core.logging.AppLogger
+import com.safebackup.app.core.partition.PartitionManager
 import com.safebackup.app.core.storage.AppPreferences
 import com.safebackup.app.data.contentprovider.*
 import com.safebackup.app.data.db.BackupRecord
@@ -14,7 +16,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -40,7 +41,9 @@ class BackupOrchestrator @Inject constructor(
     private val appPreferences: AppPreferences,
     private val backupRepository: BackupRepository,
     private val deviceInfoProvider: DeviceInfoProvider,
-    private val rootDetector: RootDetector
+    private val rootDetector: RootDetector,
+    private val partitionManager: PartitionManager,
+    private val safetyGuard: SafetyGuard
 ) {
     private val _progress = MutableSharedFlow<BackupProgress>()
     val progress: SharedFlow<BackupProgress> = _progress.asSharedFlow()
@@ -49,22 +52,21 @@ class BackupOrchestrator @Inject constructor(
 
     suspend fun executeBackup(config: BackupConfig, passphrase: String): BackupResult = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
-        val sessionId = appLogger.startNewSession()
+        appLogger.startNewSession()
         appLogger.info("BACKUP", detail = "Backup started")
         
         val tempDir = File(context.cacheDir, "backup_temp_$startTime")
         if (!tempDir.exists()) tempDir.mkdirs()
 
         val itemCounts = mutableMapOf<String, Int>()
-        val errors = mutableListOf<String>()
+        val partitionsIncluded = mutableListOf<String>()
 
         try {
-            // 1. Export Data
+            // 1. Export User Data
             if (config.includeContacts) {
                 emitProgress("Exporting contacts...", 0.1f)
                 val data = contactsReader.readAll()
                 File(tempDir, "contacts.json").writeText(json.encodeToString(data.contacts))
-                File(tempDir, "contacts.vcf").writeText(data.vCardString)
                 itemCounts["contacts"] = data.count
                 appLogger.success("BACKUP", "contacts", data.count, detail = "Contacts exported")
             }
@@ -101,8 +103,52 @@ class BackupOrchestrator @Inject constructor(
                 appLogger.success("BACKUP", "apps", data.count, detail = "Apps list exported")
             }
 
-            // 2. Manifest
-            emitProgress("Writing manifest...", 0.6f)
+            // 2. Export OS Partitions (Root Required)
+            val requestedPartitions = buildList {
+                if (config.includeBoot) add("boot")
+                if (config.includeSystem) add("system")
+            }
+            if (requestedPartitions.isNotEmpty()) {
+                emitProgress("Running safety checks...", 0.55f)
+                val safety = safetyGuard.runPreFlightChecks(requestedPartitions)
+                if (!safety.isSafe) {
+                    safety.risks.forEach { appLogger.error("SAFETY", detail = it) }
+                    tempDir.deleteRecursively()
+                    return@withContext BackupResult(success = false, errors = safety.risks)
+                }
+                appLogger.info("SAFETY", detail = "Pre-flight checks passed for: ${requestedPartitions.joinToString()}")
+            }
+
+            if (config.includeBoot) {
+                emitProgress("Imaging boot partition...", 0.6f)
+                val bootPath = partitionManager.getPartitionPath("boot")
+                if (bootPath != null) {
+                    val bootFile = File(tempDir, "boot.img")
+                    if (partitionManager.backupPartition(bootPath, bootFile)) {
+                        partitionsIncluded.add("boot")
+                        appLogger.success("BACKUP", detail = "Boot partition imaged")
+                    } else {
+                        appLogger.error("BACKUP", detail = "Failed to image boot partition")
+                    }
+                }
+            }
+
+            if (config.includeSystem) {
+                emitProgress("Imaging system partition...", 0.7f)
+                val systemPath = partitionManager.getPartitionPath("system")
+                if (systemPath != null) {
+                    val systemFile = File(tempDir, "system.img")
+                    if (partitionManager.backupPartition(systemPath, systemFile)) {
+                        partitionsIncluded.add("system")
+                        appLogger.success("BACKUP", detail = "System partition imaged")
+                    } else {
+                        appLogger.error("BACKUP", detail = "Failed to image system partition")
+                    }
+                }
+            }
+
+            // 3. Manifest
+            emitProgress("Writing manifest...", 0.75f)
             val info = deviceInfoProvider.getDeviceInfo()
             val privilege = rootDetector.detectPrivilegeLevel().name
             val manifest = BackupManifest(
@@ -111,17 +157,18 @@ class BackupOrchestrator @Inject constructor(
                 androidVersion = info.androidVersion,
                 privilegeLevel = privilege,
                 dataTypesIncluded = itemCounts.keys.toList(),
-                itemCounts = itemCounts
+                itemCounts = itemCounts,
+                partitionsIncluded = partitionsIncluded
             )
             File(tempDir, "manifest.json").writeText(json.encodeToString(manifest))
 
-            // 3. Zip
-            emitProgress("Creating archive...", 0.7f)
+            // 4. Zip
+            emitProgress("Creating archive...", 0.8f)
             val zipFile = File(context.cacheDir, "backup_$startTime.zip")
             zipDirectory(tempDir, zipFile)
 
-            // 4. Encrypt
-            emitProgress("Encrypting backup...", 0.8f)
+            // 5. Encrypt
+            emitProgress("Encrypting backup...", 0.9f)
             val encryptedFile = File(context.cacheDir, "backup_$startTime.enc")
             FileInputStream(zipFile).use { input ->
                 FileOutputStream(encryptedFile).use { output ->
@@ -130,8 +177,8 @@ class BackupOrchestrator @Inject constructor(
             }
             zipFile.delete()
 
-            // 5. Checksum & Move
-            emitProgress("Finalizing...", 0.9f)
+            // 6. Checksum & Move
+            emitProgress("Finalizing...", 0.95f)
             val checksum = calculateChecksum(encryptedFile)
             val backupDir = File(context.getExternalFilesDir(null), "backups")
             if (!backupDir.exists()) backupDir.mkdirs()
@@ -146,14 +193,14 @@ class BackupOrchestrator @Inject constructor(
             }
             encryptedFile.delete()
 
-            // 6. Record
+            // 7. Record
             val fileSize = finalFile.length()
             val record = BackupRecord(
                 timestamp = startTime,
                 deviceModel = info.model,
                 androidVersion = info.androidVersion,
                 privilegeLevel = privilege,
-                dataTypesIncluded = itemCounts.keys.joinToString(","),
+                dataTypesIncluded = (itemCounts.keys + partitionsIncluded).joinToString(","),
                 archivePath = finalFile.absolutePath,
                 archiveSizeBytes = fileSize,
                 sha256Checksum = checksum,
@@ -190,15 +237,15 @@ class BackupOrchestrator @Inject constructor(
         _progress.emit(BackupProgress(step, progress))
     }
 
-    private fun zipDirectory(sourceDir: File, outputFile: File) {
-        ZipOutputStream(FileOutputStream(outputFile)).use { zos ->
-            sourceDir.listFiles()?.forEach { file ->
-                val entry = ZipEntry(file.name)
-                zos.putNextEntry(entry)
-                FileInputStream(file).use { input ->
-                    input.copyTo(zos)
+    private fun zipDirectory(dir: File, zipFile: File) {
+        ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+            dir.walkTopDown().forEach { file ->
+                if (file.isFile) {
+                    val entry = ZipEntry(file.relativeTo(dir).path)
+                    zos.putNextEntry(entry)
+                    file.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
                 }
-                zos.closeEntry()
             }
         }
     }

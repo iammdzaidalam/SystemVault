@@ -121,6 +121,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val hash = cryptoManager.hashPassphrase(passphrase)
             appPreferences.setEncryptionPassphraseHash(hash)
+            appPreferences.setStoredPassphrase(passphrase)
             appPreferences.setEncryptionConfigured(true)
         }
     }

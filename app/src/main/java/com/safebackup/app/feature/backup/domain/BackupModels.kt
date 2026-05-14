@@ -9,7 +9,10 @@ data class BackupConfig(
     val includeCallLogs: Boolean = true,
     val includeCalendar: Boolean = true,
     val includeAppsList: Boolean = true,
-    val uploadToRemote: Boolean = false
+    val includeSystem: Boolean = false,
+    val includeBoot: Boolean = false,
+    val uploadToRemote: Boolean = false,
+    val privilegeLevel: String = "STOCK"
 )
 
 data class BackupResult(
@@ -34,5 +37,6 @@ data class BackupManifest(
     val androidVersion: String,
     val privilegeLevel: String,
     val dataTypesIncluded: List<String>,
-    val itemCounts: Map<String, Int>
+    val itemCounts: Map<String, Int>,
+    val partitionsIncluded: List<String> = emptyList()
 )

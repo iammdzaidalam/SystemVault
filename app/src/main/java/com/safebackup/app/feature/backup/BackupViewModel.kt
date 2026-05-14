@@ -63,7 +63,9 @@ class BackupViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            _privilegeLevel.value = rootDetector.detectPrivilegeLevel()
+            val device = rootDetector.detectPrivilegeLevel()
+            _privilegeLevel.value = device
+            _config.update { it.copy(privilegeLevel = device.name) }
         }
     }
 
@@ -75,6 +77,8 @@ class BackupViewModel @Inject constructor(
                 "calllogs" -> current.copy(includeCallLogs = enabled)
                 "calendar" -> current.copy(includeCalendar = enabled)
                 "apps" -> current.copy(includeAppsList = enabled)
+                "system" -> current.copy(includeSystem = enabled)
+                "boot" -> current.copy(includeBoot = enabled)
                 else -> current
             }
         }

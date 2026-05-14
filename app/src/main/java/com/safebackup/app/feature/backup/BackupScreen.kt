@@ -185,6 +185,13 @@ fun DataTypeToggles(
             ToggleItem("Call Logs", config.includeCallLogs) { onToggle("calllogs", it) }
             ToggleItem("Calendar", config.includeCalendar) { onToggle("calendar", it) }
             ToggleItem("Installed Apps", config.includeAppsList) { onToggle("apps", it) }
+            
+            if (config.privilegeLevel == "ROOTED") {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                Text("OS Partitions (Root)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                ToggleItem("System Partition", config.includeSystem) { onToggle("system", it) }
+                ToggleItem("Boot Partition", config.includeBoot) { onToggle("boot", it) }
+            }
         }
     }
 }
