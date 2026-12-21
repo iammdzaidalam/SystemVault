@@ -86,13 +86,18 @@ class ContactsWriter @Inject constructor(
     }
 
     private fun isDuplicate(contact: ContactEntry): Boolean {
-        val cursor = context.contentResolver.query(
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            arrayOf(ContactsContract.CommonDataKinds.Phone.CONTACT_ID),
-            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} = ? AND ${ContactsContract.CommonDataKinds.Phone.NUMBER} IN (${contact.phoneNumbers.joinToString(",") { "'$it'" }})",
-            null,
+        val query = ContactDuplicateQuery.forContact(contact.displayName, contact.phoneNumbers)
+        val uri = if (query.queryPhoneTable) {
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+        } else {
+            ContactsContract.Contacts.CONTENT_URI
+        }
+        return context.contentResolver.query(
+            uri,
+            arrayOf(ContactsContract.Contacts._ID),
+            query.selection,
+            query.selectionArgs,
             null
-        )
-        return cursor?.use { it.count > 0 } ?: false
+        )?.use { it.count > 0 } ?: false
     }
 }
