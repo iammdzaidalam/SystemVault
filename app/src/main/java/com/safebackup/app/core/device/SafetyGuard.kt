@@ -34,8 +34,8 @@ class SafetyGuard @Inject constructor(
         val risks = mutableListOf<String>()
 
         checkBattery(risks)
-        checkDiskSpace(risks)
-        checkPartitionAccess(partitions, risks)
+        val totalPartitionBytes = checkPartitionAccess(partitions, risks)
+        checkDiskSpace(totalPartitionBytes, risks)
 
         SafetyReport(isSafe = risks.isEmpty(), risks = risks)
     }
@@ -64,21 +64,25 @@ class SafetyGuard @Inject constructor(
         }
     }
 
-    private fun checkDiskSpace(risks: MutableList<String>) {
+    private fun checkDiskSpace(partitionBytes: Long, risks: MutableList<String>) {
         try {
             val stat = StatFs(Environment.getDataDirectory().path)
             val freeBytes = stat.availableBlocksLong * stat.blockSizeLong
             val freeMb = freeBytes / (1024 * 1024)
+            // Raw image in the cache plus the encrypted archive, plus headroom.
+            val neededMb = (partitionBytes * 2) / (1024 * 1024) + MIN_FREE_SPACE_MB
 
-            if (freeMb < MIN_FREE_SPACE_MB) {
-                risks.add("Only ${freeMb}MB free storage. Partition imaging needs at least ${MIN_FREE_SPACE_MB}MB to safely write images.")
+            if (freeMb < neededMb) {
+                risks.add("Only ${freeMb}MB free storage. Imaging these partitions needs about ${neededMb}MB.")
             }
         } catch (e: Exception) {
             risks.add("Unable to verify free storage: ${e.message}")
         }
     }
 
-    private suspend fun checkPartitionAccess(partitions: List<String>, risks: MutableList<String>) {
+    /** Returns the total size of the partitions that were found. */
+    private suspend fun checkPartitionAccess(partitions: List<String>, risks: MutableList<String>): Long {
+        var total = 0L
         for (name in partitions) {
             val path = partitionManager.getPartitionPath(name)
             if (path == null) {
@@ -88,13 +92,22 @@ class SafetyGuard @Inject constructor(
 
             if (!isPartitionReadable(path)) {
                 risks.add("Partition '$name' at $path is not readable. Aborting to prevent data corruption.")
+                continue
+            }
+
+            val size = partitionManager.getPartitionSize(path)
+            if (size == null || size <= 0) {
+                risks.add("Could not determine the size of partition '$name'.")
+            } else {
+                total += size
             }
         }
+        return total
     }
 
     private suspend fun isPartitionReadable(path: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", "test -r $path && echo OK"))
+            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", "test -r ${PartitionManager.shellQuote(path)} && echo OK"))
             val completed = process.waitFor(5, TimeUnit.SECONDS)
             if (completed) {
                 val output = process.inputStream.bufferedReader().readText().trim()

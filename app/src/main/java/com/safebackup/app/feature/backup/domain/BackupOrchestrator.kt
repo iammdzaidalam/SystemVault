@@ -119,32 +119,21 @@ class BackupOrchestrator @Inject constructor(
                 appLogger.info("SAFETY", detail = "Pre-flight checks passed for: ${requestedPartitions.joinToString()}")
             }
 
-            if (config.includeBoot) {
-                emitProgress("Imaging boot partition...", 0.6f)
-                val bootPath = partitionManager.getPartitionPath("boot")
-                if (bootPath != null) {
-                    val bootFile = File(tempDir, "boot.img")
-                    if (partitionManager.backupPartition(bootPath, bootFile)) {
-                        partitionsIncluded.add("boot")
-                        appLogger.success("BACKUP", detail = "Boot partition imaged")
-                    } else {
-                        appLogger.error("BACKUP", detail = "Failed to image boot partition")
-                    }
+            for (name in requestedPartitions) {
+                emitProgress("Imaging $name partition...", if (name == "boot") 0.6f else 0.7f)
+                val path = partitionManager.getPartitionPath(name)
+                if (path == null) {
+                    appLogger.error("BACKUP", detail = "Partition $name not found")
+                    continue
                 }
-            }
-
-            if (config.includeSystem) {
-                emitProgress("Imaging system partition...", 0.7f)
-                val systemPath = partitionManager.getPartitionPath("system")
-                if (systemPath != null) {
-                    val systemFile = File(tempDir, "system.img")
-                    if (partitionManager.backupPartition(systemPath, systemFile)) {
-                        partitionsIncluded.add("system")
-                        appLogger.success("BACKUP", detail = "System partition imaged")
-                    } else {
-                        appLogger.error("BACKUP", detail = "Failed to image system partition")
+                partitionManager.backupPartition(path, File(tempDir, "$name.img"))
+                    .onSuccess { bytes ->
+                        partitionsIncluded.add(name)
+                        appLogger.success("BACKUP", detail = "Imaged $name ($path, $bytes bytes)")
                     }
-                }
+                    .onFailure { e ->
+                        appLogger.error("BACKUP", detail = "Failed to image $name: ${e.message}", throwable = e)
+                    }
             }
 
             // 3. Manifest
