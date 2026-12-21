@@ -218,12 +218,14 @@ class RestoreViewModel @Inject constructor(
             _isRunning.value = true
             _result.value = null
             
-            restoreOrchestrator.progress.onEach { _progress.value = it }.launchIn(this)
-            
-            val result = restoreOrchestrator.executeRestore(backup, _config.value, passphrase)
-            _result.value = result
-            _isRunning.value = false
-            _progress.value = null
+            try {
+                _result.value = restoreOrchestrator.executeRestore(backup, _config.value, passphrase) {
+                    _progress.value = it
+                }
+            } finally {
+                _isRunning.value = false
+                _progress.value = null
+            }
         }
     }
 

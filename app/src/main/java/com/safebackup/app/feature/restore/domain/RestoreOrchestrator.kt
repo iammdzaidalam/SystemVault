@@ -9,9 +9,6 @@ import com.safebackup.app.data.db.BackupRecord
 import com.safebackup.app.feature.backup.domain.BackupManifest
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -30,12 +27,16 @@ class RestoreOrchestrator @Inject constructor(
     private val cryptoManager: CryptoManager,
     private val appLogger: AppLogger
 ) {
-    private val _progress = MutableSharedFlow<RestoreProgress>()
-    val progress: SharedFlow<RestoreProgress> = _progress.asSharedFlow()
-
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun executeRestore(record: BackupRecord, config: RestoreConfig, passphrase: String): RestoreResult = withContext(Dispatchers.IO) {
+    /** Runs a restore. [onProgress] is called on the IO dispatcher. */
+    suspend fun executeRestore(
+        record: BackupRecord,
+        config: RestoreConfig,
+        passphrase: String,
+        onProgress: (RestoreProgress) -> Unit = {}
+    ): RestoreResult = withContext(Dispatchers.IO) {
+        fun emitProgress(step: String, progress: Float) = onProgress(RestoreProgress(step, progress))
         val startTime = System.currentTimeMillis()
         appLogger.startNewSession()
         appLogger.info("RESTORE", detail = "Restore started for backup ${record.id}")
@@ -123,10 +124,6 @@ class RestoreOrchestrator @Inject constructor(
         } finally {
             tempDir.deleteRecursively()
         }
-    }
-
-    private suspend fun emitProgress(step: String, progress: Float) {
-        _progress.emit(RestoreProgress(step, progress))
     }
 
     private companion object {

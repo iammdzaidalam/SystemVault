@@ -99,12 +99,14 @@ class BackupViewModel @Inject constructor(
             }
             _isRunning.value = true
 
-            backupOrchestrator.progress.onEach { _progress.value = it }.launchIn(this)
-            
-            val result = backupOrchestrator.executeBackup(_config.value, passphrase)
-            _lastResult.value = result
-            _isRunning.value = false
-            _progress.value = null
+            try {
+                _lastResult.value = backupOrchestrator.executeBackup(_config.value, passphrase) {
+                    _progress.value = it
+                }
+            } finally {
+                _isRunning.value = false
+                _progress.value = null
+            }
         }
     }
 
