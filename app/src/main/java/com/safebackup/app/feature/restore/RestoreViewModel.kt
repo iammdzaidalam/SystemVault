@@ -199,6 +199,9 @@ class RestoreViewModel @Inject constructor(
         }
     }
 
+    /** Latest config, without waiting for uiState to recombine. */
+    fun currentConfig(): RestoreConfig = _config.value
+
     fun toggleDataType(type: String, enabled: Boolean) {
         _config.update { current ->
             when (type) {
@@ -212,16 +215,19 @@ class RestoreViewModel @Inject constructor(
         }
     }
 
-    fun confirmAndRestore(passphrase: String) {
+    fun confirmAndRestore(passphrase: String, skippedForPermission: Set<String> = emptySet()) {
         val backup = _selectedBackup.value ?: return
         viewModelScope.launch {
             _isRunning.value = true
             _result.value = null
-            
+
             try {
-                _result.value = restoreOrchestrator.executeRestore(backup, _config.value, passphrase) {
+                val result = restoreOrchestrator.executeRestore(backup, _config.value, passphrase) {
                     _progress.value = it
                 }
+                _result.value = if (skippedForPermission.isEmpty()) result else result.copy(
+                    errors = result.errors + "Skipped (permission denied): ${skippedForPermission.joinToString()}"
+                )
             } finally {
                 _isRunning.value = false
                 _progress.value = null

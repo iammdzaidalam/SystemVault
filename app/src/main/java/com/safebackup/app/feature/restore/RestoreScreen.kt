@@ -1,6 +1,10 @@
 package com.safebackup.app.feature.restore
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -15,7 +19,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.safebackup.app.sms.DefaultSmsRole
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.safebackup.app.data.db.BackupRecord
 import com.safebackup.app.data.remote.RemoteBackup
@@ -39,11 +47,50 @@ fun RestoreScreen(
     var showConfirmRestoreDialog by remember { mutableStateOf(false) }
     var restorePassphrase by remember { mutableStateOf("") }
 
+    val context = LocalContext.current
+    var showSmsRoleDialog by remember { mutableStateOf(false) }
+    var previousSmsPackage by rememberSaveable { mutableStateOf<String?>(null) }
+    var showSmsSwitchBack by rememberSaveable { mutableStateOf(false) }
+
     val restorePermissions = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        if (results.values.all { it }) {
+        val denied = RESTORE_PERMISSIONS.filter { (_, perms) -> perms.any { results[it] == false } }.keys
+        denied.forEach { viewModel.toggleDataType(it, false) }
+        viewModel.confirmAndRestore(restorePassphrase, skippedForPermission = denied)
+    }
+
+    fun requestPermissionsAndRestore() {
+        val config = viewModel.currentConfig()
+        val needed = RESTORE_PERMISSIONS
+            .filterKeys { config.isEnabled(it) }
+            .values.flatten()
+            .filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+        if (needed.isEmpty()) {
             viewModel.confirmAndRestore(restorePassphrase)
+        } else {
+            restorePermissions.launch(needed.toTypedArray())
+        }
+    }
+
+    val smsRoleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (DefaultSmsRole.isDefault(context)) {
+            showSmsSwitchBack = true
+        } else {
+            viewModel.toggleDataType("sms", false)
+        }
+        requestPermissionsAndRestore()
+    }
+
+    fun startRestoreFlow() {
+        val state = viewModel.uiState.value
+        val wantsSms = viewModel.currentConfig().restoreSms && state.preview?.availableDataTypes?.containsKey("sms") == true
+        if (wantsSms && !DefaultSmsRole.isDefault(context)) {
+            showSmsRoleDialog = true
+        } else {
+            requestPermissionsAndRestore()
         }
     }
 
@@ -102,16 +149,7 @@ fun RestoreScreen(
                 confirmButton = {
                     Button(onClick = {
                         showConfirmRestoreDialog = false
-                        val needed = mutableListOf<String>()
-                        if (uiState.restoreConfig.restoreContacts) needed.add(Manifest.permission.WRITE_CONTACTS)
-                        if (uiState.restoreConfig.restoreCallLogs) needed.add(Manifest.permission.WRITE_CALL_LOG)
-                        if (uiState.restoreConfig.restoreCalendar) needed.add(Manifest.permission.WRITE_CALENDAR)
-                        
-                        if (needed.isNotEmpty()) {
-                            restorePermissions.launch(needed.toTypedArray())
-                        } else {
-                            viewModel.confirmAndRestore(restorePassphrase)
-                        }
+                        startRestoreFlow()
                     }) {
                         Text("Restore")
                     }
@@ -120,6 +158,63 @@ fun RestoreScreen(
                     TextButton(onClick = { showConfirmRestoreDialog = false }) {
                         Text("Cancel")
                     }
+                }
+            )
+        }
+
+        if (showSmsRoleDialog) {
+            AlertDialog(
+                onDismissRequest = { showSmsRoleDialog = false },
+                title = { Text("Restoring SMS") },
+                text = {
+                    Text(
+                        "Android only lets the default SMS app write messages. SystemVault will ask to " +
+                            "become your default SMS app for the restore.\n\n" +
+                            "While it is the default, incoming SMS are saved to your inbox but MMS are not " +
+                            "handled and no message notifications are shown. Switch back to your usual " +
+                            "messaging app right after the restore."
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        showSmsRoleDialog = false
+                        previousSmsPackage = DefaultSmsRole.currentDefaultPackage(context)
+                        val intent = DefaultSmsRole.requestIntent(context)
+                        if (intent != null) {
+                            smsRoleLauncher.launch(intent)
+                        } else {
+                            viewModel.toggleDataType("sms", false)
+                            requestPermissionsAndRestore()
+                        }
+                    }) { Text("Continue") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        showSmsRoleDialog = false
+                        viewModel.toggleDataType("sms", false)
+                        requestPermissionsAndRestore()
+                    }) { Text("Skip SMS") }
+                }
+            )
+        }
+
+        if (showSmsSwitchBack && uiState.result != null && DefaultSmsRole.isDefault(context)) {
+            AlertDialog(
+                onDismissRequest = { showSmsSwitchBack = false },
+                title = { Text("Switch your SMS app back") },
+                text = { Text("SMS restore is done. SystemVault is still your default SMS app; choose your usual messaging app again so you keep getting messages and MMS.") },
+                confirmButton = {
+                    Button(onClick = {
+                        showSmsSwitchBack = false
+                        try {
+                            context.startActivity(DefaultSmsRole.switchBackIntent(previousSmsPackage))
+                        } catch (e: ActivityNotFoundException) {
+                            context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                        }
+                    }) { Text("Switch back") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSmsSwitchBack = false }) { Text("Later") }
                 }
             )
         }
@@ -137,6 +232,22 @@ fun RestoreScreen(
             )
         }
     }
+}
+
+/** Runtime permissions each restorable type needs (read for the duplicate check, write to insert). */
+private val RESTORE_PERMISSIONS: Map<String, List<String>> = mapOf(
+    "contacts" to listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS),
+    "sms" to listOf(Manifest.permission.READ_SMS),
+    "calllogs" to listOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG),
+    "calendar" to listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+)
+
+private fun RestoreConfig.isEnabled(type: String): Boolean = when (type) {
+    "contacts" -> restoreContacts
+    "sms" -> restoreSms
+    "calllogs" -> restoreCallLogs
+    "calendar" -> restoreCalendar
+    else -> false
 }
 
 @Composable
@@ -417,7 +528,14 @@ fun RestoreResultCard(result: RestoreResult, onDismiss: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(8.dp))
             result.writeResults.forEach { (type, res) ->
-                Text("$type: ${res.inserted} inserted, ${res.skipped} skipped", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "$type: ${res.inserted} inserted, ${res.skipped} skipped, ${res.failed} failed",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            val messages = result.errors + result.writeResults.values.flatMap { it.errors }.take(5)
+            messages.forEach {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             Spacer(modifier = Modifier.height(16.dp))
             Button(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {

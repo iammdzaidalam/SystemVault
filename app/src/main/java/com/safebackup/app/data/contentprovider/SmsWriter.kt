@@ -20,7 +20,7 @@ class SmsWriter @Inject constructor(
         if (packageName != defaultSmsApp) {
             return@withContext WriteResult(
                 failed = messages.size,
-                errors = listOf("SMS restore requires setting SafeBackup as the default SMS app temporarily. This was skipped.")
+                errors = listOf("SMS restore needs SystemVault to be the default SMS app during the restore. SMS were skipped.")
             )
         }
 
