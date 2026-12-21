@@ -1,6 +1,7 @@
 package com.safebackup.app.feature.backup
 
 import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
@@ -15,7 +16,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.safebackup.app.core.device.PrivilegeLevel
 import com.safebackup.app.data.db.BackupRecord
@@ -35,21 +38,31 @@ fun BackupScreen(
     val uiState by viewModel.uiState.collectAsState()
     var showPassphraseDialog by remember { mutableStateOf(false) }
 
-    val permissions = arrayOf(
-        Manifest.permission.READ_CONTACTS,
-        Manifest.permission.READ_SMS,
-        Manifest.permission.READ_CALL_LOG,
-        Manifest.permission.READ_CALENDAR
-    )
+    val context = LocalContext.current
+    var pendingPassphrase by remember { mutableStateOf<String?>(null) }
 
+    // Ask only for the permissions the selected data types need, when the user starts a backup.
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ ->
-        // Permissions handled per-reader
+    ) { results ->
+        val passphrase = pendingPassphrase ?: return@rememberLauncherForActivityResult
+        pendingPassphrase = null
+        val denied = BACKUP_PERMISSIONS.filterValues { results[it] == false }.keys
+        viewModel.startBackup(passphrase, skippedForPermission = denied)
     }
 
-    LaunchedEffect(Unit) {
-        launcher.launch(permissions)
+    fun startWithPermissions(passphrase: String) {
+        val config = viewModel.currentConfig()
+        val needed = BACKUP_PERMISSIONS
+            .filterKeys { config.isEnabled(it) }
+            .values
+            .filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+        if (needed.isEmpty()) {
+            viewModel.startBackup(passphrase)
+        } else {
+            pendingPassphrase = passphrase
+            launcher.launch(needed.toTypedArray())
+        }
     }
 
     LazyColumn(
@@ -119,8 +132,8 @@ fun BackupScreen(
         PassphraseEntryDialog(
             onDismiss = { showPassphraseDialog = false },
             onConfirm = {
-                viewModel.startBackup(it)
                 showPassphraseDialog = false
+                startWithPermissions(it)
             }
         )
     }
@@ -128,7 +141,7 @@ fun BackupScreen(
     uiState.errorMessage?.let { error ->
         AlertDialog(
             onDismissRequest = { viewModel.clearError() },
-            title = { Text("Backup Error") },
+            title = { Text("Backup") },
             text = { Text(error) },
             confirmButton = {
                 TextButton(onClick = { viewModel.clearError() }) {
@@ -137,6 +150,21 @@ fun BackupScreen(
             }
         )
     }
+}
+
+private val BACKUP_PERMISSIONS: Map<String, String> = mapOf(
+    "contacts" to Manifest.permission.READ_CONTACTS,
+    "sms" to Manifest.permission.READ_SMS,
+    "calllogs" to Manifest.permission.READ_CALL_LOG,
+    "calendar" to Manifest.permission.READ_CALENDAR
+)
+
+private fun BackupConfig.isEnabled(type: String): Boolean = when (type) {
+    "contacts" -> includeContacts
+    "sms" -> includeSms
+    "calllogs" -> includeCallLogs
+    "calendar" -> includeCalendar
+    else -> false
 }
 
 @Composable
@@ -241,6 +269,9 @@ fun BackupResultCard(result: BackupResult) {
                 }
                 Text("Size: ${formatSize(result.archiveSizeBytes)}", style = MaterialTheme.typography.bodySmall)
                 Text("Duration: ${result.durationMs}ms", style = MaterialTheme.typography.bodySmall)
+            }
+            result.errors.forEach {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }
     }

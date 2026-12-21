@@ -88,10 +88,18 @@ class BackupViewModel @Inject constructor(
         }
     }
 
-    fun startBackup(passphrase: String) {
+    /** Latest config, without waiting for uiState to recombine. */
+    fun currentConfig(): BackupConfig = _config.value
+
+    /**
+     * Starts a backup. Types in [skippedForPermission] are switched off first,
+     * because their reader would otherwise silently export nothing.
+     */
+    fun startBackup(passphrase: String, skippedForPermission: Set<String> = emptySet()) {
         viewModelScope.launch {
             _errorMessage.value = null
             _lastResult.value = null
+            skippedForPermission.forEach { toggleDataType(it, false) }
 
             if (!checkPassphrase(passphrase)) {
                 _errorMessage.value = "Passphrase does not match the one set in Settings."
@@ -100,9 +108,12 @@ class BackupViewModel @Inject constructor(
             _isRunning.value = true
 
             try {
-                _lastResult.value = backupOrchestrator.executeBackup(_config.value, passphrase) {
+                val result = backupOrchestrator.executeBackup(_config.value, passphrase) {
                     _progress.value = it
                 }
+                _lastResult.value = if (skippedForPermission.isEmpty()) result else result.copy(
+                    errors = result.errors + "Skipped (permission denied): ${skippedForPermission.joinToString()}"
+                )
             } finally {
                 _isRunning.value = false
                 _progress.value = null
