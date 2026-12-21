@@ -31,7 +31,7 @@ import com.safebackup.app.feature.logs.LogsScreen
 import com.safebackup.app.feature.restore.RestoreScreen
 import com.safebackup.app.feature.settings.SettingsScreen
 import com.safebackup.app.ui.Screen
-import com.safebackup.app.ui.theme.SafeBackupTheme
+import com.safebackup.app.ui.theme.SystemVaultTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         setContent {
-            SafeBackupTheme {
+            SystemVaultTheme {
                 MainScreen()
             }
         }

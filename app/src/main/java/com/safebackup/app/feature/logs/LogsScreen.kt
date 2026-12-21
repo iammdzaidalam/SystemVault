@@ -76,7 +76,7 @@ fun LogsScreen(
                         val sendIntent: Intent = Intent().apply {
                             action = Intent.ACTION_SEND
                             putExtra(Intent.EXTRA_STREAM, fileUri)
-                            putExtra(Intent.EXTRA_SUBJECT, "SafeBackup Logs - $timestamp")
+                            putExtra(Intent.EXTRA_SUBJECT, "SystemVault Logs - $timestamp")
                             type = "application/json"
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }

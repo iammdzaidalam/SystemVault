@@ -13,7 +13,7 @@ class AppLogger @Inject constructor(
     private var currentSessionId: String = UUID.randomUUID().toString()
 
     suspend fun info(operation: String, dataType: String? = null, detail: String) {
-        Log.i("SafeBackup", "[$operation] $detail")
+        Log.i("SystemVault", "[$operation] $detail")
         logRepository.log(
             operation = operation,
             dataType = dataType,
@@ -30,7 +30,7 @@ class AppLogger @Inject constructor(
         durationMs: Long? = null,
         detail: String
     ) {
-        Log.i("SafeBackup", "[$operation] SUCCESS: $detail")
+        Log.i("SystemVault", "[$operation] SUCCESS: $detail")
         logRepository.log(
             operation = operation,
             dataType = dataType,
@@ -48,7 +48,7 @@ class AppLogger @Inject constructor(
         detail: String,
         throwable: Throwable? = null
     ) {
-        Log.e("SafeBackup", "[$operation] FAILED: $detail", throwable)
+        Log.e("SystemVault", "[$operation] FAILED: $detail", throwable)
         logRepository.log(
             operation = operation,
             dataType = dataType,
@@ -60,7 +60,7 @@ class AppLogger @Inject constructor(
     }
 
     suspend fun warn(operation: String, dataType: String? = null, detail: String) {
-        Log.w("SafeBackup", "[$operation] WARN: $detail")
+        Log.w("SystemVault", "[$operation] WARN: $detail")
         logRepository.log(
             operation = operation,
             dataType = dataType,

@@ -55,7 +55,7 @@ class CalendarWriter @Inject constructor(
     private fun getOrCreateLocalCalendarId(): Long {
         val projection = arrayOf(CalendarContract.Calendars._ID)
         val selection = "${CalendarContract.Calendars.ACCOUNT_NAME} = ? AND ${CalendarContract.Calendars.ACCOUNT_TYPE} = ?"
-        val selectionArgs = arrayOf("SafeBackup", CalendarContract.ACCOUNT_TYPE_LOCAL)
+        val selectionArgs = arrayOf(CALENDAR_ACCOUNT, CalendarContract.ACCOUNT_TYPE_LOCAL)
         
         context.contentResolver.query(
             CalendarContract.Calendars.CONTENT_URI,
@@ -66,24 +66,28 @@ class CalendarWriter @Inject constructor(
 
         // Create new
         val values = ContentValues().apply {
-            put(CalendarContract.Calendars.ACCOUNT_NAME, "SafeBackup")
+            put(CalendarContract.Calendars.ACCOUNT_NAME, CALENDAR_ACCOUNT)
             put(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
-            put(CalendarContract.Calendars.NAME, "SafeBackup Local")
-            put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, "SafeBackup Local")
+            put(CalendarContract.Calendars.NAME, "SystemVault Local")
+            put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, "SystemVault Local")
             put(CalendarContract.Calendars.CALENDAR_COLOR, 0xFF1A237E.toInt())
             put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_OWNER)
-            put(CalendarContract.Calendars.OWNER_ACCOUNT, "SafeBackup")
+            put(CalendarContract.Calendars.OWNER_ACCOUNT, CALENDAR_ACCOUNT)
             put(CalendarContract.Calendars.VISIBLE, 1)
             put(CalendarContract.Calendars.SYNC_EVENTS, 1)
         }
 
         val uri = CalendarContract.Calendars.CONTENT_URI.buildUpon()
             .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
-            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, "SafeBackup")
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, CALENDAR_ACCOUNT)
             .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
             .build()
 
         return context.contentResolver.insert(uri, values)?.lastPathSegment?.toLong() ?: -1L
+    }
+
+    private companion object {
+        const val CALENDAR_ACCOUNT = "SystemVault"
     }
 
     private fun isDuplicate(event: CalendarEventEntry, calendarId: Long): Boolean {

@@ -151,7 +151,7 @@ fun SettingsScreen(
         item {
             SettingsSection(title = "About", icon = Icons.Default.Info) {
                 DeviceInfoRow(label = "Version", value = uiState.appVersion)
-                DeviceInfoRow(label = "Developer", value = "SafeBackup Team")
+                DeviceInfoRow(label = "Developer", value = "iammdzaidalam")
                 TextButton(onClick = { /* Open licenses */ }, modifier = Modifier.align(Alignment.Start)) {
                     Text("Open Source Licenses")
                 }
