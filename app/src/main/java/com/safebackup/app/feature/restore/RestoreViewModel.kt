@@ -19,7 +19,10 @@ import com.safebackup.app.feature.restore.domain.RestoreResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileInputStream
@@ -105,48 +108,45 @@ class RestoreViewModel @Inject constructor(
     fun selectBackup(record: BackupRecord, passphrase: String) {
         viewModelScope.launch {
             try {
-                val archiveFile = File(record.archivePath)
-                val tempZip = File(context.cacheDir, "preview_${System.currentTimeMillis()}.zip")
-                
-                FileInputStream(archiveFile).use { input ->
-                    FileOutputStream(tempZip).use { output ->
-                        cryptoManager.decrypt(input, output, passphrase)
-                    }
-                }
-
-                var manifest: BackupManifest? = null
-                FileInputStream(tempZip).use { fis ->
-                    ZipInputStream(fis).use { zis ->
-                        var entry = zis.nextEntry
-                        while (entry != null) {
-                            if (entry.name == "manifest.json") {
-                                val bytes = zis.readBytes()
-                                manifest = json.decodeFromString<BackupManifest>(bytes.decodeToString())
-                                break
-                            }
-                            zis.closeEntry()
-                            entry = zis.nextEntry
-                        }
-                    }
-                }
-                tempZip.delete()
-
+                val manifest = withContext(Dispatchers.IO) { readManifest(record, passphrase) }
                 if (manifest != null) {
                     val currentInfo = deviceInfoProvider.getDeviceInfo()
-                    val m = manifest!!
                     _preview.value = PreRestorePreview(
                         backupDate = record.timestamp.toString(),
-                        backupDevice = m.deviceModel,
-                        isCompatibleDevice = m.deviceModel == currentInfo.model,
-                        availableDataTypes = m.itemCounts
+                        backupDevice = manifest.deviceModel,
+                        isCompatibleDevice = manifest.deviceModel == currentInfo.model,
+                        availableDataTypes = manifest.itemCounts
                     )
                     _selectedBackup.value = record
                 } else {
                     _errorMessage.value = "Could not find manifest in backup"
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _errorMessage.value = e.message ?: "Failed to unlock backup"
             }
+        }
+    }
+
+    private fun readManifest(record: BackupRecord, passphrase: String): BackupManifest? {
+        val tempZip = File(context.cacheDir, "preview_${System.currentTimeMillis()}.zip")
+        try {
+            FileInputStream(File(record.archivePath)).use { input ->
+                FileOutputStream(tempZip).use { output ->
+                    cryptoManager.decrypt(input, output, passphrase)
+                }
+            }
+            ZipInputStream(FileInputStream(tempZip)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: return null
+                    if (entry.name == "manifest.json") {
+                        return json.decodeFromString<BackupManifest>(zis.readBytes().decodeToString())
+                    }
+                    zis.closeEntry()
+                }
+            }
+        } finally {
+            tempZip.delete()
         }
     }
 
