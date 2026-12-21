@@ -3,6 +3,7 @@ package com.safebackup.app.feature.restore
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.safebackup.app.core.archive.ArchiveUtils
 import com.safebackup.app.core.crypto.CryptoManager
 import com.safebackup.app.core.device.DeviceInfoProvider
 import com.safebackup.app.core.storage.AppPreferences
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.zip.ZipInputStream
 import javax.inject.Inject
 
@@ -154,34 +156,46 @@ class RestoreViewModel @Inject constructor(
         viewModelScope.launch {
             _isRunning.value = true
             _progress.value = RestoreProgress("Downloading backup...", 0.1f)
-            
-            val backupDir = context.getExternalFilesDir("backups") ?: context.filesDir
-            val targetFile = File(backupDir, "remote_${remote.timestamp}.zip")
-            val apiKey = appPreferences.getRemoteApiKey()
+            try {
+                val backupDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "backups")
+                backupDir.mkdirs()
+                // The server sends the encrypted archive as-is, so keep the .enc name.
+                val targetFile = File(backupDir, "remote_${remote.timestamp}.enc")
+                val serverUrl = appPreferences.remoteServerUrl.first()
+                val apiKey = appPreferences.getRemoteApiKey()
 
-            val result = remoteSyncService.downloadBackup(remote.downloadUrl, apiKey, targetFile)
-            
-            result.onSuccess {
-                val record = BackupRecord(
-                    timestamp = remote.timestamp,
-                    deviceModel = remote.deviceModel,
-                    androidVersion = "Unknown",
-                    privilegeLevel = "Unknown",
-                    dataTypesIncluded = remote.dataTypesIncluded,
-                    archivePath = targetFile.absolutePath,
-                    archiveSizeBytes = remote.archiveSizeBytes,
-                    sha256Checksum = "",
-                    isUploadedToRemote = true,
-                    status = "COMPLETED"
+                remoteSyncService.downloadBackup(serverUrl, remote.downloadUrl, apiKey, targetFile).getOrThrow()
+
+                _progress.value = RestoreProgress("Verifying download...", 0.4f)
+                val checksum = withContext(Dispatchers.IO) { ArchiveUtils.sha256Hex(targetFile) }
+                val expected = remote.sha256
+                if (expected != null && !expected.equals(checksum, ignoreCase = true)) {
+                    targetFile.delete()
+                    throw IOException("Downloaded file does not match the server checksum")
+                }
+
+                backupRepository.insert(
+                    BackupRecord(
+                        timestamp = remote.timestamp,
+                        deviceModel = remote.deviceModel,
+                        androidVersion = "Unknown",
+                        privilegeLevel = "Unknown",
+                        dataTypesIncluded = remote.dataTypesIncluded,
+                        archivePath = targetFile.absolutePath,
+                        archiveSizeBytes = targetFile.length(),
+                        sha256Checksum = checksum,
+                        isUploadedToRemote = true,
+                        status = "COMPLETED"
+                    )
                 )
-                backupRepository.insert(record)
                 _progress.value = RestoreProgress("Download complete", 0.5f)
-            }.onFailure {
-                _errorMessage.value = "Download failed: ${it.message}"
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _errorMessage.value = "Download failed: ${e.message}"
+            } finally {
+                _isRunning.value = false
+                _progress.value = null
             }
-            
-            _isRunning.value = false
-            _progress.value = null
         }
     }
 

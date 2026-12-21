@@ -7,6 +7,7 @@ import androidx.work.*
 import com.safebackup.app.core.crypto.CryptoManager
 import com.safebackup.app.core.storage.AppPreferences
 import com.safebackup.app.core.storage.AutoBackupInterval
+import com.safebackup.app.data.remote.RemoteSyncService
 import com.safebackup.app.feature.backup.worker.BackupWorker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -14,8 +15,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.util.Locale
 import javax.inject.Inject
 
@@ -23,7 +22,8 @@ import javax.inject.Inject
 class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val appPreferences: AppPreferences,
-    private val cryptoManager: CryptoManager
+    private val cryptoManager: CryptoManager,
+    private val remoteSyncService: RemoteSyncService
 ) : ViewModel() {
 
     private val _isTestingConnection = MutableStateFlow(false)
@@ -132,29 +132,12 @@ class SettingsViewModel @Inject constructor(
         val url = uiState.value.remoteServerUrl
         if (url.isBlank()) return
 
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch {
             _isTestingConnection.value = true
             _connectionStatus.value = ConnectionStatus.IDLE
-            
-            val client = OkHttpClient()
-            val request = Request.Builder()
-                .url(if (url.startsWith("http")) url else "http://$url")
-                .head()
-                .build()
-
-            try {
-                client.newCall(request).execute().use { response ->
-                    _connectionStatus.value = if (response.isSuccessful) {
-                        ConnectionStatus.SUCCESS
-                    } else {
-                        ConnectionStatus.FAILED
-                    }
-                }
-            } catch (e: Exception) {
-                _connectionStatus.value = ConnectionStatus.FAILED
-            } finally {
-                _isTestingConnection.value = false
-            }
+            val result = remoteSyncService.testConnection(url)
+            _connectionStatus.value = if (result.isSuccess) ConnectionStatus.SUCCESS else ConnectionStatus.FAILED
+            _isTestingConnection.value = false
         }
     }
 

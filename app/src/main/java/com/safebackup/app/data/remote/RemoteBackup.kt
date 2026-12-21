@@ -9,5 +9,7 @@ data class RemoteBackup(
     val deviceModel: String,
     val archiveSizeBytes: Long,
     val dataTypesIncluded: String,
-    val downloadUrl: String
+    val downloadUrl: String,
+    /** Hex SHA-256 of the encrypted archive, if the server provides it. */
+    val sha256: String? = null
 )
