@@ -13,6 +13,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.Locale
@@ -119,7 +120,8 @@ class SettingsViewModel @Inject constructor(
 
     fun setEncryptionPassphrase(passphrase: String) {
         viewModelScope.launch {
-            val hash = cryptoManager.hashPassphrase(passphrase)
+            // PBKDF2 is deliberately slow; keep it off the main thread.
+            val hash = withContext(Dispatchers.Default) { cryptoManager.hashPassphrase(passphrase) }
             appPreferences.setEncryptionPassphraseHash(hash)
             appPreferences.setStoredPassphrase(passphrase)
             appPreferences.setEncryptionConfigured(true)

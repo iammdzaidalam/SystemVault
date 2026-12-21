@@ -2,6 +2,7 @@ package com.safebackup.app.feature.backup
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.safebackup.app.core.crypto.CryptoManager
 import com.safebackup.app.core.device.PrivilegeLevel
 import com.safebackup.app.core.device.RootDetector
 import com.safebackup.app.core.storage.AppPreferences
@@ -14,7 +15,9 @@ import com.safebackup.app.feature.backup.domain.BackupProgress
 import com.safebackup.app.feature.backup.domain.BackupResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 
@@ -24,7 +27,8 @@ class BackupViewModel @Inject constructor(
     private val rootDetector: RootDetector,
     private val appPreferences: AppPreferences,
     private val backupRepository: BackupRepository,
-    private val remoteSyncService: RemoteSyncService
+    private val remoteSyncService: RemoteSyncService,
+    private val cryptoManager: CryptoManager
 ) : ViewModel() {
 
     private val _isRunning = MutableStateFlow(false)
@@ -86,9 +90,14 @@ class BackupViewModel @Inject constructor(
 
     fun startBackup(passphrase: String) {
         viewModelScope.launch {
-            _isRunning.value = true
             _errorMessage.value = null
             _lastResult.value = null
+
+            if (!checkPassphrase(passphrase)) {
+                _errorMessage.value = "Passphrase does not match the one set in Settings."
+                return@launch
+            }
+            _isRunning.value = true
 
             backupOrchestrator.progress.onEach { _progress.value = it }.launchIn(this)
             
@@ -97,6 +106,16 @@ class BackupViewModel @Inject constructor(
             _isRunning.value = false
             _progress.value = null
         }
+    }
+
+    private suspend fun checkPassphrase(passphrase: String): Boolean = withContext(Dispatchers.Default) {
+        val stored = appPreferences.getEncryptionPassphraseHash()
+        if (!cryptoManager.verifyPassphrase(passphrase, stored)) return@withContext false
+        if (cryptoManager.needsRehash(stored)) {
+            // Upgrade hashes written by older versions (plain SHA-256) to PBKDF2.
+            appPreferences.setEncryptionPassphraseHash(cryptoManager.hashPassphrase(passphrase))
+        }
+        true
     }
 
     fun clearError() {
