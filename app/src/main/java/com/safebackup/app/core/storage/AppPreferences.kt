@@ -20,23 +20,40 @@ class AppPreferences @Inject constructor(
     @ApplicationContext private val context: Context,
     private val dataStore: DataStore<Preferences>
 ) {
-    private val encryptedPrefs: SharedPreferences by lazy {
+    /**
+     * Secrets (API key, stored passphrase, verifier) live only in
+     * EncryptedSharedPreferences. If the Keystore-backed file cannot be opened
+     * (e.g. after a backup/restore to another device) it is reset once; if that
+     * also fails, secrets are not persisted rather than written in plaintext.
+     */
+    private val encryptedPrefs: SharedPreferences? by lazy {
+        // Older builds fell back to this plaintext file; make sure it is gone.
+        context.deleteSharedPreferences(LEGACY_PLAINTEXT_PREFS)
         try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-
-            EncryptedSharedPreferences.create(
-                context,
-                "secure_settings",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
+            createEncryptedPrefs()
         } catch (e: Exception) {
-            Log.e("AppPreferences", "Failed to init EncryptedSharedPreferences, falling back", e)
-            context.getSharedPreferences("settings_fallback", Context.MODE_PRIVATE)
+            Log.e("AppPreferences", "EncryptedSharedPreferences unreadable, resetting", e)
+            try {
+                context.deleteSharedPreferences(SECURE_PREFS)
+                createEncryptedPrefs()
+            } catch (e2: Exception) {
+                Log.e("AppPreferences", "EncryptedSharedPreferences unavailable; secrets will not be saved", e2)
+                null
+            }
         }
+    }
+
+    private fun createEncryptedPrefs(): SharedPreferences {
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        return EncryptedSharedPreferences.create(
+            context,
+            SECURE_PREFS,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
     }
 
     private object Keys {
@@ -48,27 +65,27 @@ class AppPreferences @Inject constructor(
 
     // DataStore values
     val remoteServerUrl: Flow<String> = dataStore.data
-        .catch { handleIOError(it) }
+        .catch { emit(handleIOError(it)) }
         .map { it[Keys.REMOTE_SERVER_URL] ?: "" }
 
     val isRemoteSyncEnabled: Flow<Boolean> = dataStore.data
-        .catch { handleIOError(it) }
+        .catch { emit(handleIOError(it)) }
         .map { it[Keys.IS_REMOTE_SYNC_ENABLED] ?: false }
 
     val autoBackupInterval: Flow<AutoBackupInterval> = dataStore.data
-        .catch { handleIOError(it) }
+        .catch { emit(handleIOError(it)) }
         .map { 
             val name = it[Keys.AUTO_BACKUP_INTERVAL] ?: AutoBackupInterval.OFF.name
             try { AutoBackupInterval.valueOf(name) } catch (e: Exception) { AutoBackupInterval.OFF }
         }
 
     val isEncryptionConfigured: Flow<Boolean> = dataStore.data
-        .catch { handleIOError(it) }
+        .catch { emit(handleIOError(it)) }
         .map { it[Keys.IS_ENCRYPTION_CONFIGURED] ?: false }
 
     // EncryptedSharedPreferences values
-    fun getRemoteApiKey(): String = encryptedPrefs.getString("remote_api_key", "") ?: ""
-    fun getEncryptionPassphraseHash(): String = encryptedPrefs.getString("encryption_passphrase_hash", "") ?: ""
+    fun getRemoteApiKey(): String = encryptedPrefs?.getString("remote_api_key", "") ?: ""
+    fun getEncryptionPassphraseHash(): String = encryptedPrefs?.getString("encryption_passphrase_hash", "") ?: ""
 
     // Setters
     suspend fun setRemoteServerUrl(url: String) {
@@ -88,20 +105,25 @@ class AppPreferences @Inject constructor(
     }
 
     fun setRemoteApiKey(key: String) {
-        encryptedPrefs.edit().putString("remote_api_key", key).apply()
+        encryptedPrefs?.edit()?.putString("remote_api_key", key)?.apply()
     }
 
     fun setEncryptionPassphraseHash(hash: String) {
-        encryptedPrefs.edit().putString("encryption_passphrase_hash", hash).apply()
+        encryptedPrefs?.edit()?.putString("encryption_passphrase_hash", hash)?.apply()
     }
 
     fun setStoredPassphrase(passphrase: String) {
-        encryptedPrefs.edit().putString("backup_passphrase", passphrase).apply()
+        encryptedPrefs?.edit()?.putString("backup_passphrase", passphrase)?.apply()
     }
 
     fun getStoredPassphrase(): String? {
-        val value = encryptedPrefs.getString("backup_passphrase", null)
+        val value = encryptedPrefs?.getString("backup_passphrase", null)
         return if (value.isNullOrBlank()) null else value
+    }
+
+    private companion object {
+        const val SECURE_PREFS = "secure_settings"
+        const val LEGACY_PLAINTEXT_PREFS = "settings_fallback"
     }
 
     private fun handleIOError(throwable: Throwable): Preferences {
