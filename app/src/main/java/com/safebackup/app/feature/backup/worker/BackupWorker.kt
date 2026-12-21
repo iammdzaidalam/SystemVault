@@ -11,6 +11,7 @@ import com.safebackup.app.feature.backup.domain.BackupConfig
 import com.safebackup.app.feature.backup.domain.BackupOrchestrator
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.io.File
 
@@ -70,11 +71,20 @@ class BackupWorker @AssistedInject constructor(
                 Result.success()
             } else {
                 appLogger.error("AUTO_BACKUP", detail = "Scheduled backup failed: ${result.errors.joinToString()}")
-                Result.retry()
+                retryOrFail()
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             appLogger.error("AUTO_BACKUP", detail = "Scheduled backup crashed", throwable = e)
-            Result.retry()
+            retryOrFail()
         }
+    }
+
+    /** Retries with WorkManager's backoff a few times, then gives up until the next period. */
+    private fun retryOrFail(): Result =
+        if (runAttemptCount + 1 < MAX_ATTEMPTS) Result.retry() else Result.failure()
+
+    companion object {
+        const val MAX_ATTEMPTS = 3
     }
 }

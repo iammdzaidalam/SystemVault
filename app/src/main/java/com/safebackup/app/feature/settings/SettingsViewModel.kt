@@ -109,6 +109,7 @@ class SettingsViewModel @Inject constructor(
                     .setRequiresCharging(true)
                     .build()
             )
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, java.util.concurrent.TimeUnit.MINUTES)
             .build()
 
         workManager.enqueueUniquePeriodicWork(
